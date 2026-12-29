@@ -1,3 +1,3 @@
 export type Bindings = {
-  Bindings: KVNamespace;
+  MY_SHORTENER_APP: KVNamespace;
 };

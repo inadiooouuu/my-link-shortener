@@ -1,1 +1,1 @@
-export const BaseHostname = "ajiahmad.my.id";
+export const BaseHostname = "intip.ajikkk.my.id";
