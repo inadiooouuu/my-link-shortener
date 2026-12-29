@@ -17,5 +17,11 @@ export const getUrlSchema = z.object({
   slug: z.string().min(1, "Slug is required").max(50, "Slug is too long"),
 });
 
+export const updateUrlSchema = z.object({
+  url: z.url("Invalid URL format"),
+});
+
 export type ShortenUrlInput = z.infer<typeof shortenUrlSchema>;
 export type GetUrlInput = z.infer<typeof getUrlSchema>;
+export type UpdateUrlInput = z.infer<typeof updateUrlSchema>;
+
