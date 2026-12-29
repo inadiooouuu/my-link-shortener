@@ -5,10 +5,9 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "skipLibCheck": true,
-    "lib": ["ESNext", "DOM"],
-    "types": ["vite/client", "node"],
-    "jsx": "react-jsx",
-    "jsxImportSource": "hono/jsx",
+    "lib": ["ESNext"],
+    "types": [],
+    "noEmit": true,
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"]
