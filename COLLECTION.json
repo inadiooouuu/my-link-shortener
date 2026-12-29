@@ -1,0 +1,203 @@
+{
+	"info": {
+		"_postman_id": "a4d3b876-79cf-4a34-a212-f472bc25ee22",
+		"name": "My Link Shortener API",
+		"description": "API collection for My Link Shortener. Contains endpoints to shorten a URL, redirect using a slug, and view slug statistics.",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"item": [
+		{
+			"name": "Shorten URL",
+			"request": {
+				"method": "POST",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"url\": \"https://example.com/some/very/long/url/path\",\n  \"custom_slug\": \"example-slug\"\n}",
+					"options": {
+						"raw": {
+							"language": "json"
+						}
+					}
+				},
+				"url": {
+					"raw": "{{base_url}}/api/shorten",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"api",
+						"shorten"
+					]
+				},
+				"description": "Create a shortened URL. Accepts the original `url` (validated format) and an optional `custom_slug` (3-50 chars, alphanumeric/hyphens/underscores). Returns the short URL, slug, original URL, and creation time."
+			},
+			"response": []
+		},
+		{
+			"name": "Get URL Stats",
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{base_url}}/api/stats/:slug",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"api",
+						"stats",
+						":slug"
+					],
+					"variable": [
+						{
+							"key": "slug",
+							"value": "example-slug",
+							"description": "The slug of the shortened URL"
+						}
+					]
+				},
+				"description": "Get stats for a given shortened URL slug, including number of clicks, original URL, and creation date."
+			},
+			"response": []
+		},
+		{
+			"name": "Redirect Short URL",
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{base_url}}/:slug",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						":slug"
+					],
+					"variable": [
+						{
+							"key": "slug",
+							"value": "example-slug",
+							"description": "The slug to redirect"
+						}
+					]
+				},
+				"description": "Redirect the request to the original URL associated with the given slug. Increments the click counter."
+			},
+			"response": []
+		},
+		{
+			"name": "Update URL",
+			"request": {
+				"method": "PUT",
+				"header": [
+					{
+						"key": "Content-Type",
+						"value": "application/json",
+						"type": "text"
+					}
+				],
+				"body": {
+					"mode": "raw",
+					"raw": "{\n  \"url\": \"https://new-destination-url.com\"\n}",
+					"options": {
+						"raw": {
+							"language": "json"
+						}
+					}
+				},
+				"url": {
+					"raw": "{{base_url}}/api/url/:slug",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"api",
+						"url",
+						":slug"
+					],
+					"variable": [
+						{
+							"key": "slug",
+							"value": "example-slug",
+							"description": "The slug of the URL to update"
+						}
+					]
+				},
+				"description": "Update the target (original) URL destination associated with an existing slug."
+			},
+			"response": []
+		},
+		{
+			"name": "Delete Short URL",
+			"request": {
+				"method": "DELETE",
+				"header": [],
+				"url": {
+					"raw": "{{base_url}}/api/url/:slug",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"api",
+						"url",
+						":slug"
+					],
+					"variable": [
+						{
+							"key": "slug",
+							"value": "example-slug",
+							"description": "The slug of the URL to delete"
+						}
+					]
+				},
+				"description": "Delete a shortened URL record and its reverse lookup index."
+			},
+			"response": []
+		},
+		{
+			"name": "List URLs",
+			"request": {
+				"method": "GET",
+				"header": [],
+				"url": {
+					"raw": "{{base_url}}/api/links",
+					"host": [
+						"{{base_url}}"
+					],
+					"path": [
+						"api",
+						"links"
+					],
+					"query": [
+						{
+							"key": "limit",
+							"value": "10",
+							"disabled": true
+						},
+						{
+							"key": "cursor",
+							"value": "",
+							"disabled": true
+						}
+					]
+				},
+				"description": "List all shortened URLs in the system with optional cursor-based pagination."
+			},
+			"response": []
+		}
+	],
+	"variable": [
+		{
+			"key": "base_url",
+			"value": "http://localhost:5173",
+			"type": "string"
+		}
+	]
+}
