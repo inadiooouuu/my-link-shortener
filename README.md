@@ -1,153 +1,112 @@
-# intip — URL Shortener API
+# intip URL shortener API
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![Hono](https://img.shields.io/badge/Hono-4.10-E36002?logo=hono&logoColor=white)](https://hono.dev/)
 [![Effect](https://img.shields.io/badge/Effect-3.22-7C3AED)](https://effect.website/)
 [![Release](https://img.shields.io/badge/release-v0.1.0-2E7D32)](https://github.com/inadiooouuu/my-link-shortener/releases/tag/v0.1.0)
-[![Status](https://img.shields.io/badge/status-live-brightgreen)](https://intip.ajikkk.my.id/)
 
-A small, fast URL shortener API that runs entirely on Cloudflare Workers and stores links in
-Cloudflare KV. It turns a long URL into a short slug, redirects visitors, counts clicks, and
-manages the links afterwards — no database, no server, no cold-start bill.
+A URL shortener that runs on Cloudflare Workers and keeps its links in Cloudflare KV. You send it a
+long URL, it gives you a short slug you can share. Visiting the slug redirects the reader to the
+original destination and adds one to the click count. There is no database and no server process to
+keep running.
 
-**Live at** <https://intip.ajikkk.my.id> · **UI** at
-[my-link-shortener-ui](https://github.com/inadiooouuu/my-link-shortener-ui)
+Live at <https://intip.ajikkk.my.id>. The web interface is a separate Svelte app,
+[my-link-shortener-ui](https://github.com/inadiooouuu/my-link-shortener-ui). This repository is the API
+only, so it returns JSON and redirects, never HTML.
 
----
+## Contents
 
-## Table of Contents
-
-- [Why this project exists](#why-this-project-exists)
+- [What it does and why I built it](#what-it-does-and-why-i-built-it)
 - [Features](#features)
 - [How it works](#how-it-works)
-- [Tech stack and why](#tech-stack-and-why)
+- [What it is built with](#what-it-is-built-with)
 - [Getting started](#getting-started)
 - [Configuration](#configuration)
-- [API reference](#api-reference)
-- [Verification](#verification)
+- [Errors](#errors)
+- [Checking that a build works](#checking-that-a-build-works)
 - [Known limitations](#known-limitations)
 - [Contributing](#contributing)
 - [Credits](#credits)
 - [License](#license)
 
----
+## What it does and why I built it
 
-## Why this project exists
+Most shorteners are either a paid service that records every link you paste into it, or a weekend
+script that stops working when one dependency changes. I wanted a third option. I wanted a shortener I
+control, small enough to read in one sitting, and with failures a client can branch on instead of
+guessing from an English sentence.
 
-Short links are usually one of two things: a paid service that tracks everything you paste into it,
-or a tiny script that breaks the first time you look away. This is the third option — a shortener I
-own end to end, whose whole behaviour fits in one file you can read in a sitting, with an error
-model strict enough that a client can branch on it instead of matching English text.
+Three constraints shaped the code.
 
-It exists to answer a few questions in public:
+The worker keeps no HTML. All presentation lives in the Svelte app, so the worker stays a JSON API and
+a redirect. This also removed a second rendering stack, about 14 KiB of gzip, and a Vite build step that
+was doing nothing.
 
-- How little code does a useful edge API actually need? (Six API endpoints, three runtime dependencies.)
-- Can failures be typed rather than thrown? Every failure is a tagged value handled in one place.
-- What does a real Worker deploy cost in bytes? 114 KiB gzip, measured on every release.
-- Why Cloudflare? KV, a custom domain, TLS and global routing with no infrastructure to keep alive.
+Every failure is a value with a tag, not an exception. The repository raises a storage failure, the
+service raises a missing link or a taken slug, and one presenter turns any of them into a status code
+and a stable error code. A handler cannot invent a status code, and TypeScript refuses to compile a new
+failure that has no mapping.
 
-A companion Svelte SPA ([my-link-shortener-ui](https://github.com/inadiooouuu/my-link-shortener-ui))
-talks to this API. The worker renders no HTML: it is a JSON API plus redirects.
-
----
+The whole deploy is one wrangler command. Wrangler bundles the TypeScript entry point itself, so there
+is no build pipeline in front of it.
 
 ## Features
 
-- **Create short links** — `POST /api/shorten`, with an optional custom slug (`abcd1234` by default).
-- **Redirect** — `GET /:slug` answers `302` to the original URL and increments the click counter.
-- **Per-link statistics** — `GET /api/stats/:slug` returns slug, destination, clicks and creation time.
-- **Manage links** — update the destination (`PUT`), delete (`DELETE`), paginate through everything
-  (`GET /api/links` with cursor support).
-- **Typed error contract** — every failure is a tagged error mapped to one HTTP status and one stable
-  `code` (`invalid_url`, `slug_taken`, `not_found`, …). Clients branch on `code`, never on prose.
-- **Failures never leak internals** — storage errors return `502 storage_failure` with no stack trace
-  and no KV message in the body.
-- **Reverse lookup key** — a hashed `reverse:<hash>` key maps a destination back to its slug, with the
-  same TTL as the link.
-- **Custom domain** — deployed on `intip.ajikkk.my.id` with an automatically provisioned certificate.
-- **No build tooling beyond wrangler** — `wrangler deploy` bundles TypeScript directly.
-
----
+- Create a short link from any absolute URL. You can supply your own slug or let the worker generate an
+  8 character one.
+- Redirect on visit and count the click. A failed counter write never blocks the redirect.
+- Read the statistics for one link: destination, click count, creation time.
+- Change where an existing link points, delete a link, and page through the full list.
+- Get a machine readable error code on every failure, with a human message alongside it.
+- Keep storage details out of responses. A KV failure returns a 502 with a code and no stack trace.
+- Deploy on a custom domain, with the DNS record and certificate created by Cloudflare.
 
 ## How it works
 
-```
-client
-  │
-  ├─ POST /api/shorten ─────────┐
-  ├─ GET  /api/stats/:slug ─────┤
-  ├─ GET  /api/links ───────────┤        ┌───────────────────────────┐
-  ├─ PUT  /api/url/:slug ───────┼──────► │ Hono router               │
-  ├─ DELETE /api/url/:slug ─────┤        └─────────────┬─────────────┘
-  └─ GET  /:slug ───────────────┘                      │
-                                                       ▼
-                                        ┌──────────────────────────────┐
-                                        │ handler: decode → run → reply│  Effect pipeline
-                                        │ service: domain rules       │
-                                        │ repository: KV reads/writes │
-                                        └──────────────┬───────────────┘
-                                                       │
-                              ┌────────────────────────┴───────────────────┐
-                              ▼                                            ▼
-                   ┌───────────────────┐                     ┌────────────────────────┐
-                   │ KV  url:<slug>    │                     │ KV  reverse:<hash>     │
-                   │ {id, slug, clicks}│                     │ <slug>                 │
-                   └───────────────────┘                     └────────────────────────┘
+```mermaid
+flowchart LR
+  client["client"] -->|"JSON request or a short link"| router["Hono router"]
+  subgraph worker["Cloudflare Worker"]
+    router --> handler["handler<br/>decode, run, reply"]
+    handler --> service["service<br/>slug rules, click counting"]
+    service --> repo["repository<br/>the only code that touches KV"]
+  end
+  repo --> url[("KV url:slug<br/>record and clicks")]
+  repo --> reverse[("KV reverse:hash<br/>slug for a destination")]
+  handler -.->|"tagged error"| presenter["ErrorPresenter"]
+  presenter -.->|"status code and code field"| client
 ```
 
-Failures travel as values, not exceptions: the repository raises `StorageFailure`, the service raises
-`SlugTaken` / `LinkNotFound`, and `ErrorPresenter` — the only place a status code is chosen — turns any
-of them into `{ error, code, details }`.
+A request enters the router, which hands it to a handler. The handler decodes the body or the path with
+zod, then runs an Effect pipeline. The service applies the rules and calls the repository, and the
+repository makes the KV call. A successful result goes back as JSON, and a redirect goes back as a 302.
 
-```
-src/
-├── index.ts                        Hono app, middleware, CORS
-├── routes/
-│   ├── index.ts                    route table + GET / service index
-│   └── url/index.ts                endpoint definitions (path, method, handler)
-├── handlers/url/index.ts           one Effect pipeline per endpoint
-├── services/url/index.ts           domain rules: slug generation, click counting
-├── repositories/url/
-│   ├── index.ts                    factory
-│   └── url-kv.repository.ts        the only code that touches KV
-├── models/url/                     Url entity + record types
-├── schemas/url/index.ts            zod validation for bodies and params
-├── middleware/common.middleware.ts last-resort error + request log
-├── shared/
-│   ├── http/errors.ts              Data.TaggedError classes
-│   ├── http/presenter.ts           tag → status/code/body
-│   ├── http/reply.ts               runs an Effect and writes the response
-│   └── constants/index.ts          public hostname
-└── types/index.d.ts                Bindings
-```
+Failures travel as values the whole way. The repository turns a thrown KV error into a storage failure
+tag. The service adds a missing link or a taken slug tag. The handler passes the tag to the presenter,
+which owns the only table that maps a tag to an HTTP status. The response body always carries a human
+message, a stable code, and a details object.
 
----
+Two KV keys back each link. `url:slug` holds the record. `reverse:hash` maps a destination back to its
+slug, and it carries the same expiry as the link. Reads dominate writes here, and KV serves reads from
+the edge cache nearest the reader.
 
-## Tech stack and why
+## What it is built with
 
 | Choice | Why |
 |---|---|
-| **Cloudflare Workers** | Global execution, no server to patch, KV and custom domains in the same platform. A request that never touches KV costs microseconds. |
-| **Hono** | A thin router over the platform's own `Request`/`Response`. ~18 KiB gzip for a full app; no runtime to boot. |
-| **Effect (3.22)** | Gives every failure a type and a tag, so handlers compose without `try/catch` and the HTTP mapping stays exhaustive. Imported by deep path only (`effect/Effect`, `effect/Data`) — the barrel import triples the bundle. |
-| **Cloudflare KV** | Links are read far more than written, and KV is a global read cache. Two keys per link (`url:<slug>`, `reverse:<hash>`). |
-| **zod** | Input validation belongs at the boundary, next to the request. zod keeps the schema in one line per rule. |
-| **nanoid** | 8-character default slugs from a cryptographically strong alphabet, one dependency, no crypto plumbing. |
-| **wrangler + tsc** | Deploy and typecheck, nothing else. `minify: true` keeps the uploaded bundle at 114 KiB gzip. |
-
----
+| Cloudflare Workers | Global execution with no server to patch. KV and custom domains sit on the same platform. |
+| Hono | A thin router over the platform's own Request and Response objects. It adds 17.77 KiB gzip to an app with five routes. |
+| Effect 3.22 | Puts every failure in the type signature. Handlers compose without try and catch. Imported by deep path, since a barrel import from `effect` made the bundle 11 times larger in my measurement. |
+| Cloudflare KV | Links are read far more often than written. KV keeps each value in a global edge cache. |
+| zod 4 | Input validation sits next to the request, one line per rule. |
+| nanoid 5 | The default slugs come from a strong random source, with no crypto plumbing in this repo. |
+| wrangler and tsc | Deploy and typecheck. `minify` is on, which took the upload from 154.70 KiB to 114.48 KiB gzip. |
 
 ## Getting started
 
-### Prerequisites
-
-- **Node.js 20+** (developed on 22)
-- **pnpm** (developed on 12) — `npm` works too, adjust the commands
-- A **Cloudflare account** with a zone you can attach a Worker to
-- `wrangler` logs in on first use (`pnpm wrangler login`)
-
-### Install
+You need Node.js 20 or newer, pnpm, and a Cloudflare account with a zone you can attach a Worker to.
+Wrangler asks you to log in the first time it talks to the API.
 
 ```bash
 git clone git@github.com:inadiooouuu/my-link-shortener.git
@@ -155,130 +114,57 @@ cd my-link-shortener
 pnpm install
 ```
 
-### Run locally
+Run it on the local workerd runtime:
 
 ```bash
-pnpm run dev          # wrangler dev — local workerd, http://localhost:8787
+pnpm run dev
 ```
 
-`pnpm run dev -- --local` runs against a simulated KV namespace instead of the real one. Without
-`--local`, writes go to the namespace declared in `wrangler.jsonc`.
+Wrangler serves it on port 8787. Add `--local` after `--` to simulate the KV namespace instead of
+writing to the real one.
 
-### Typecheck
+Check the types and deploy:
 
 ```bash
-pnpm run typecheck    # tsc --noEmit, strict, zero errors expected
+pnpm run typecheck
+pnpm run deploy
 ```
 
-### Deploy
-
-```bash
-pnpm run deploy       # wrangler deploy
-```
-
-Wrangler prints the bundle size, the bound KV namespace and the custom domain it attached. No build
-step precedes it: wrangler bundles `src/index.ts` directly.
-
-### Regenerate binding types
-
-After changing `wrangler.jsonc`, refresh the generated type declarations:
-
-```bash
-pnpm run cf-typegen   # wrangler types --env-interface CloudflareBindings
-```
-
----
+The typecheck runs `tsc --noEmit` with strict mode on and should print nothing. The deploy prints the
+bundle size, the KV binding, and the custom domain it attached.
 
 ## Configuration
 
-Everything lives in `wrangler.jsonc`:
+Everything sits in `wrangler.jsonc`.
 
-| Key | Value | Meaning |
+| Key | Value | What it does |
 |---|---|---|
-| `name` | `my-link-shortener` | Worker name. |
-| `main` | `./src/index.ts` | Entry point; wrangler bundles it. |
-| `compatibility_date` | `2025-08-03` | Runtime behaviour pin. |
-| `minify` | `true` | Minify the uploaded bundle (154.70 → 114.48 KiB gzip). |
-| `routes[0]` | `intip.ajikkk.my.id`, `custom_domain: true` | Cloudflare creates the DNS record and certificate. A plain route pattern would **not** create DNS, and the host would stay unreachable. |
-| `kv_namespaces[0].binding` | `MY_SHORTENER_APP` | Name used as `c.env.MY_SHORTENER_APP`. |
-| `kv_namespaces[0].id` | *(your namespace id)* | From `pnpm wrangler kv namespace list`. |
-| `kv_namespaces[0].remote` | `true` | Local dev talks to the real namespace. Drop it to always simulate. |
+| `name` | `my-link-shortener` | The Worker name. |
+| `main` | `./src/index.ts` | The entry point. Wrangler bundles it. |
+| `compatibility_date` | `2025-08-03` | Pins runtime behaviour. |
+| `minify` | `true` | Minifies the upload. |
+| `routes[0].pattern` | `intip.ajikkk.my.id` | The hostname to serve. |
+| `routes[0].custom_domain` | `true` | Makes Cloudflare create the DNS record and certificate. A plain route pattern creates neither, and the host then stays unreachable. |
+| `kv_namespaces[0].binding` | `MY_SHORTENER_APP` | The name available on the request context. |
+| `kv_namespaces[0].id` | your namespace id | Comes from the KV namespace list. |
+| `kv_namespaces[0].remote` | `true` | Sends local development to the real namespace. |
 
-Setting up from scratch:
+To set this up on another account, create a namespace, paste its id into the file, regenerate the
+binding types, then deploy.
 
 ```bash
 pnpm wrangler kv namespace create my-link-shortener
-# copy the printed id into wrangler.jsonc, then:
 pnpm run cf-typegen
 pnpm run deploy
 ```
 
----
+`cf-typegen` rewrites `worker-configuration.d.ts` from the config. Run it after any change to a binding,
+because that file is what gives the code its KV types.
 
-## API reference
+## Errors
 
-Base URL: `https://intip.ajikkk.my.id` · all bodies are JSON · CORS is open (`*`).
-
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/` | Service index: name, status, endpoint list. |
-| `POST` | `/api/shorten` | Create a short link. `201`. |
-| `GET` | `/api/stats/:slug` | Clicks and metadata for one slug. `200`. |
-| `GET` | `/api/links` | List links. `?limit=` (default 100) and `?cursor=`. `200`. |
-| `PUT` | `/api/url/:slug` | Change a link's destination. `200`. |
-| `DELETE` | `/api/url/:slug` | Delete a link. `200`. |
-| `GET` | `/:slug` | Redirect to the destination. `302`. |
-
-### Create a short link
-
-```bash
-curl -X POST https://intip.ajikkk.my.id/api/shorten \
-  -H 'content-type: application/json' \
-  -d '{"url":"https://example.com/a/very/long/path","custom_slug":"launch"}'
-```
-
-```json
-{
-  "short_url": "https://intip.ajikkk.my.id/launch",
-  "slug": "launch",
-  "original_url": "https://example.com/a/very/long/path",
-  "created_at": "2026-12-29T09:18:28.201Z"
-}
-```
-
-`custom_slug` is optional (3–50 characters, letters, digits, `-`, `_`). Without it you get an
-8-character nanoid. `url` must be an absolute URL.
-
-### Redirect
-
-```bash
-curl -i https://intip.ajikkk.my.id/launch
-# HTTP/2 302
-# location: https://example.com/a/very/long/path
-```
-
-The click counter is incremented on the way through. A failed counter write never blocks the redirect.
-
-### Statistics, listing, update, delete
-
-```bash
-curl https://intip.ajikkk.my.id/api/stats/launch
-# {"slug":"launch","original_url":"...","clicks":1,"created_at":"..."}
-
-curl 'https://intip.ajikkk.my.id/api/links?limit=10'
-# {"records":[{...,"short_url":"https://intip.ajikkk.my.id/launch"}],"cursor":"..."}
-
-curl -X PUT https://intip.ajikkk.my.id/api/url/launch \
-  -H 'content-type: application/json' -d '{"url":"https://example.com/new-destination"}'
-
-curl -X DELETE https://intip.ajikkk.my.id/api/url/launch
-# {"message":"Short URL deleted successfully"}
-```
-
-### Errors
-
-Every error body has the same shape. `error` is a human message and may change; `code` is the stable
-handle.
+Every error body has the same shape. The `error` field is a sentence written for a person and may
+change. The `code` field is the stable value to branch on.
 
 ```json
 {
@@ -288,97 +174,77 @@ handle.
 }
 ```
 
-| `code` | Status | When |
+| Code | Status | When it happens |
 |---|---|---|
-| `invalid_url` | 400 | `url` missing or not an absolute URL |
-| `invalid_slug` | 400 | slug empty, too long, or contains invalid characters |
-| `slug_taken` | 409 | the custom slug already exists |
-| `not_found` | 404 | no link for that slug |
-| `misconfigured` | 500 | the KV binding is missing |
-| `storage_failure` | 502 | KV read or write failed |
-| `internal_error` | 500 | unhandled failure (logged, never detailed to the client) |
+| `invalid_url` | 400 | The URL is missing or is not absolute. |
+| `invalid_slug` | 400 | The slug is empty, too long, or has characters outside letters, digits, hyphen and underscore. |
+| `slug_taken` | 409 | Your custom slug already exists. |
+| `not_found` | 404 | No link uses that slug. |
+| `misconfigured` | 500 | The KV binding is missing from the environment. |
+| `storage_failure` | 502 | A KV read or write failed. The body carries no internal detail. |
+| `internal_error` | 500 | Something unhandled reached the last-resort middleware. |
 
-Tags live in `src/shared/http/errors.ts`; the mapping is a single exhaustive table in
-`src/shared/http/presenter.ts`.
+The tags are in `src/shared/http/errors.ts`. The table is in `src/shared/http/presenter.ts`. Add a tag
+without a row and the build stops.
 
----
+## Checking that a build works
 
-## Verification
+There is no automated test suite yet. That is the largest gap in this repository, and it is first on the
+list below. What I do run before each release is this.
 
-There is **no automated test suite yet** — that is the biggest gap in this repo. What exists today is
-a manual contract matrix plus a typecheck, run before every release:
+1. `pnpm run typecheck` prints nothing.
+2. `pnpm run deploy` succeeds, and wrangler reports the version id.
+3. Against the live host I create a link with a custom slug, then visit it and confirm a 302 to the
+   destination. I read the statistics and the click count goes up by one.
+4. I repeat the create with the same slug and expect a 409 with `slug_taken`. I create one with a
+   malformed URL and expect a 400 with `invalid_url`. I read the statistics for a slug that does not
+   exist and expect a 404 with `not_found`.
+5. I page the list, confirm the new link appears, delete it, and confirm the statistics answer 404.
+6. `pnpm wrangler deployments list` shows the new version at 100 percent.
 
-```bash
-pnpm run typecheck                 # must print nothing
-pnpm run deploy
-```
-
-```bash
-H=https://intip.ajikkk.my.id
-curl -s -X POST $H/api/shorten -H 'content-type: application/json' \
-  -d '{"url":"https://example.com/live","custom_slug":"livetest"}' -w '\n%{http_code}\n'  # 201
-curl -s -X POST $H/api/shorten -H 'content-type: application/json' \
-  -d '{"url":"nope"}' -w '\n%{http_code}\n'                                              # 400 invalid_url
-curl -s -X POST $H/api/shorten -H 'content-type: application/json' \
-  -d '{"url":"https://example.com/live","custom_slug":"livetest"}' -w '\n%{http_code}\n'  # 409 slug_taken
-curl -s -o /dev/null -w '%{http_code}\n' $H/livetest                                     # 302
-curl -s $H/api/stats/livetest -w '\n%{http_code}\n'                                      # 200
-curl -s $H/api/stats/no-such-slug -w '\n%{http_code}\n'                                  # 404 not_found
-curl -s "$H/api/links?limit=1" -w '\n%{http_code}\n'                                     # 200
-curl -s -X DELETE $H/api/url/livetest -w '\n%{http_code}\n'                              # 200
-```
-
-Bundle and behaviour are re-measured on every release with
-`pnpm wrangler deploy --dry-run` (gzip size) and `pnpm wrangler deployments list` (live version).
-
----
+`pnpm wrangler deploy --dry-run` reports the gzip size, which I record in the release notes so a size
+regression is visible.
 
 ## Known limitations
 
-Documented on purpose — these are real, not hypothetical:
+These are real and unfixed.
 
-- **`incrementClicks` is read-modify-write on KV.** Two clicks within the same write window can
-  overwrite each other. A counter needs a Durable Object or a write-behind queue.
-- **`update()` drops `expirationTtl`.** An expiring link becomes permanent after a destination update.
-- **No authentication** on `POST`, `PUT`, `DELETE`. Anyone who knows the host can create or delete links.
-- **`expires_at` is never set** by any endpoint; the TTL path in the repository is unused.
-- **No tests.** Verification is the curl matrix above.
-- **One KV namespace, no sharding** — fine at this scale, not at millions of keys.
-
----
+- The click counter reads the record, adds one, and writes it back. Two clicks that land inside the same
+  window can overwrite each other. A correct counter needs a Durable Object or a write-behind queue.
+- Updating a destination writes the record without its expiry, so a link that was meant to expire
+  becomes permanent.
+- Nothing authenticates the write operations. Anyone who knows the host can create and delete links.
+- No endpoint sets an expiry, so the TTL path in the repository is unused.
+- No tests.
+- One KV namespace, no sharding. Fine for thousands of keys, not for millions.
 
 ## Contributing
 
-Issues and pull requests are welcome. This is a personal project, so please open an issue before a
-large change.
+Open an issue before a large change, since this is a personal project.
 
-- Keep the error contract stable: new failures get a tag in `src/shared/http/errors.ts` **and** a row in
-  the `ErrorPresenter` table — TypeScript will refuse to compile until both exist.
-- Import Effect by deep path (`effect/Effect`, `effect/Data`). Never `from "effect"`.
-- No `try/catch` in handlers or services; failures belong in the error channel.
-- Run `pnpm run typecheck` and the curl matrix before opening a PR.
-- Commits follow Conventional Commits, subject line only.
-
----
+- A new failure needs a tag in the errors file and a row in the presenter table. The compiler enforces
+  both.
+- Import Effect by deep path. A barrel import from `effect` inflates the bundle.
+- Handlers and services carry no try and catch. Failures belong in the error channel.
+- Run the typecheck and the manual pass above before you open a pull request.
+- Commit subjects follow Conventional Commits, one line, no body.
 
 ## Credits
 
-Built and maintained by **[@inadiooouuu](https://github.com/inadiooouuu)**.
+I write and maintain this repository. My GitHub handle is
+[@inadiooouuu](https://github.com/inadiooouuu).
 
-Standing on the shoulders of:
+This repository uses documentation and tools written by other people:
 
-- [Cloudflare Workers docs](https://developers.cloudflare.com/workers/) — runtime, KV, custom domains
-- [Hono](https://hono.dev/) — router and middleware
-- [Effect](https://effect.website/) — typed errors and pipelines
-- [wrangler](https://developers.cloudflare.com/workers/wrangler/) — bundling, deploy, type generation
-- [shields.io](https://shields.io/) — the badges above
-- [How to Write a Good README](https://www.freecodecamp.org/news/how-to-write-a-good-readme-file/)
-  (freeCodeCamp) — the structure this file follows
-
----
+- [Cloudflare Workers](https://developers.cloudflare.com/workers/) for the runtime, KV and custom domains
+- [Hono](https://hono.dev/) for the router and middleware
+- [Effect](https://effect.website/) for typed errors and pipelines
+- [wrangler](https://developers.cloudflare.com/workers/wrangler/) for bundling, deploy and type generation
+- [shields.io](https://shields.io/) for the badges
+- [How to Write a Good README](https://www.freecodecamp.org/news/how-to-write-a-good-readme-file/) from
+  freeCodeCamp, for the structure of this file
 
 ## License
 
-No license file yet. Until one is added, the code is **all rights reserved** — please open an issue
-before reusing it. If you want permissive reuse, [MIT](https://choosealicense.com/licenses/mit/) is
-the intended direction.
+There is no license file yet, so the code is all rights reserved. Open an issue before you reuse it. If
+you want permissive reuse, MIT is the direction I intend to take.
