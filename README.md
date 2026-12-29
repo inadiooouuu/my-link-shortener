@@ -119,12 +119,13 @@ The deploy prints the version it released and the domain it attached.
 
 ## Configuration
 
-Two settings matter, both in `wrangler.jsonc`: the domain the service answers on, and the storage
-namespace it writes to.
+Two settings matter, both in `wrangler.jsonc` (gitignored): the domain the service answers on, and
+the storage namespace it writes to.
 
-To set this up on another account, create a namespace, paste its id into the file, then deploy.
+Copy the example config, create a namespace, paste its id into `wrangler.jsonc`, then deploy:
 
 ```bash
+cp wrangler.example.jsonc wrangler.jsonc
 pnpm wrangler kv namespace create my-link-shortener
 pnpm run cf-typegen
 pnpm run deploy

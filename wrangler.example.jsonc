@@ -1,18 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "my-link-shortener",
-  "compatibility_date": "2025-08-03",
   "main": "./src/index.ts",
+  "compatibility_date": "2025-08-03",
   "minify": true,
-
   "routes": [
-    { "pattern": "intip.ajikkk.my.id", "custom_domain": true }
+    { "pattern": "short.example.com", "custom_domain": true }
   ],
-
   "kv_namespaces": [
     {
       "binding": "MY_SHORTENER_APP",
-      "id": "7f717a394efd46039a0fe837e78f109a",
+      "id": "<YOUR_KV_NAMESPACE_ID>",
       "remote": true
     }
   ]
