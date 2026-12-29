@@ -6,30 +6,17 @@ export class CommonMiddleware {
       await next();
     } catch (error) {
       console.error("Unhandled error:", error);
-
-      if (error instanceof Error) {
-        return c.json(
-          {
-            error: "Internal Server Error",
-            message: error.message,
-          },
-          500
-        );
-      }
-
-      return c.json({ error: "Internal Server Error" }, 500);
+      return c.json(
+        { error: "Internal server error", code: "internal_error" },
+        500
+      );
     }
   }
 
   static async request(c: Context, next: Next) {
     const start = Date.now();
-
     await next();
-
     const duration = Date.now() - start;
-
-    console.log(
-      `${c.req.method} ${c.req.path} - ${c.res.status} (${duration}ms)`
-    );
+    console.log(`${c.req.method} ${c.req.path} - ${c.res.status} (${duration}ms)`);
   }
 }

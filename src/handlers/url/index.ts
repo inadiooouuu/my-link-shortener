@@ -1,125 +1,128 @@
 import type { Context } from "hono";
-import { shortenUrlSchema, getUrlSchema } from "@/schemas/url";
+import * as Effect from "effect/Effect";
+import { shortenUrlSchema, getUrlSchema, updateUrlSchema } from "@/schemas/url";
 import { createUrlShortenService } from "@/services/url";
-import { createUrlKVRepository, UrlRepository } from "@/repositories/url";
+import { createUrlKVRepository } from "@/repositories/url";
+import {
+  InvalidSlug,
+  InvalidUrl,
+  RepositoryUnavailable,
+} from "@/shared/http/errors";
+import { ErrorPresenter } from "@/shared/http/presenter";
+import { reply } from "@/shared/http/reply";
 
-const getRepository = (c: Context) => {
-  const kv = c.env?.MY_SHORTENER_APP as KVNamespace | undefined;
+const repository = (c: Context) =>
+  Effect.suspend(() => {
+    const kv = c.env?.MY_SHORTENER_APP as KVNamespace | undefined;
+    return kv
+      ? Effect.succeed(createUrlKVRepository(kv))
+      : Effect.fail(new RepositoryUnavailable({ binding: "MY_SHORTENER_APP" }));
+  });
 
-  if (kv) {
-    return createUrlKVRepository(kv);
-  }
+const service = (c: Context) =>
+  Effect.map(repository(c), (repo) => createUrlShortenService(repo));
 
-  return undefined;
-};
+const firstIssue = (issues: { message?: string }[]): string =>
+  issues[0]?.message ?? "Invalid input";
 
 export class UrlHandler {
-  shorten = async (c: Context) => {
-    try {
-      const body = await c.req.json();
+  shorten = async (c: Context): Promise<Response> => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = shortenUrlSchema.safeParse(body);
 
-      const result = shortenUrlSchema.safeParse(body);
-      if (!result.success) {
-        return c.json(
-          {
-            error: "Validation failed",
-            details: result.error.issues,
-          },
-          400
-        );
-      }
-
-      const { url, custom_slug } = result.data;
-
-      const repository = getRepository(c);
-
-      if (!repository)
-        return c.json({ error: "Repository not available" }, 500);
-
-      const service = createUrlShortenService(repository);
-
-      const response = await service.shorten(url, custom_slug);
-
-      return c.json(response, 201);
-    } catch (error) {
-      if (error instanceof Error) {
-        return c.json({ error: error.message }, 400);
-      }
-      return c.json({ error: "Internal server error" }, 500);
+    if (!parsed.success) {
+      return reply(c, Effect.fail(new InvalidUrl({ reason: firstIssue(parsed.error.issues) })), 201);
     }
+
+    const program = Effect.flatMap(service(c), (s) =>
+      s.shorten(parsed.data.url, parsed.data.custom_slug)
+    );
+
+    return reply(c, program, 201);
   };
 
-  redirect = async (c: Context) => {
-    try {
-      const slug = c.req.param("slug");
+  redirect = async (c: Context): Promise<Response> => {
+    const parsed = getUrlSchema.safeParse({ slug: c.req.param("slug") });
 
-      const result = getUrlSchema.safeParse({ slug });
-      if (!result.success) {
-        return c.json(
-          {
-            error: "Invalid slug",
-            details: result.error.issues,
-          },
-          400
-        );
-      }
-
-      const repository = getRepository(c);
-
-      if (!repository)
-        return c.json({ error: "Repository not available" }, 500);
-
-      const service = createUrlShortenService(repository);
-
-      const originalUrl = await service.resolve(slug);
-
-      if (!originalUrl) {
-        return c.json({ error: "Short URL not found" }, 404);
-      }
-
-      return c.redirect(originalUrl, 302);
-    } catch (error) {
-      return c.json({ error: "Internal server error" }, 500);
+    if (!parsed.success) {
+      return ErrorPresenter.toResponse(c, new InvalidSlug({ reason: firstIssue(parsed.error.issues) }));
     }
+
+    const program = Effect.flatMap(service(c), (s) => s.resolve(parsed.data.slug));
+
+    return Effect.runPromise(
+      program.pipe(
+        Effect.match({
+          onFailure: (error) => ErrorPresenter.toResponse(c, error),
+          onSuccess: (target) => c.redirect(target, 302),
+        })
+      )
+    );
   };
 
-  stats = async (c: Context) => {
-    try {
-      const slug = c.req.param("slug");
+  stats = async (c: Context): Promise<Response> => {
+    const parsed = getUrlSchema.safeParse({ slug: c.req.param("slug") });
 
-      const result = getUrlSchema.safeParse({ slug });
-      if (!result.success) {
-        return c.json(
-          {
-            error: "Invalid slug",
-            details: result.error.issues,
-          },
-          400
-        );
-      }
-
-      const repository = getRepository(c);
-
-      if (!repository)
-        return c.json({ error: "Repository not available" }, 500);
-
-      const service = createUrlShortenService(repository);
-
-      const stats = await service.getStats(slug);
-
-      if (!stats) {
-        return c.json({ error: "Short URL not found" }, 404);
-      }
-
-      return c.json({
-        slug: stats.slug,
-        original_url: stats.original_url,
-        clicks: stats.clicks,
-        created_at: stats.created_at.toISOString(),
-      });
-    } catch (error) {
-      return c.json({ error: "Internal server error" }, 500);
+    if (!parsed.success) {
+      return reply(c, Effect.fail(new InvalidSlug({ reason: firstIssue(parsed.error.issues) })));
     }
+
+    const program = Effect.map(
+      Effect.flatMap(service(c), (s) => s.getStats(parsed.data.slug)),
+      (record) => ({
+        slug: record.slug,
+        original_url: record.original_url,
+        clicks: record.clicks,
+        created_at: record.created_at.toISOString(),
+      })
+    );
+
+    return reply(c, program);
+  };
+
+  update = async (c: Context): Promise<Response> => {
+    const parsedSlug = getUrlSchema.safeParse({ slug: c.req.param("slug") });
+    if (!parsedSlug.success) {
+      return reply(c, Effect.fail(new InvalidSlug({ reason: firstIssue(parsedSlug.error.issues) })));
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsedBody = updateUrlSchema.safeParse(body);
+    if (!parsedBody.success) {
+      return reply(c, Effect.fail(new InvalidUrl({ reason: firstIssue(parsedBody.error.issues) })));
+    }
+
+    const program = Effect.flatMap(service(c), (s) =>
+      s.update(parsedSlug.data.slug, parsedBody.data.url)
+    );
+
+    return reply(c, program);
+  };
+
+  delete = async (c: Context): Promise<Response> => {
+    const parsed = getUrlSchema.safeParse({ slug: c.req.param("slug") });
+
+    if (!parsed.success) {
+      return reply(c, Effect.fail(new InvalidSlug({ reason: firstIssue(parsed.error.issues) })));
+    }
+
+    const program = Effect.as(
+      Effect.flatMap(service(c), (s) => s.remove(parsed.data.slug)),
+      { message: "Short URL deleted successfully" }
+    );
+
+    return reply(c, program);
+  };
+
+  list = async (c: Context): Promise<Response> => {
+    const limitQuery = c.req.query("limit");
+    const parsedLimit = limitQuery ? Number.parseInt(limitQuery, 10) : undefined;
+    const limit = parsedLimit !== undefined && Number.isFinite(parsedLimit) ? parsedLimit : undefined;
+    const cursor = c.req.query("cursor") || undefined;
+
+    const program = Effect.flatMap(service(c), (s) => s.list({ limit, cursor }));
+
+    return reply(c, program);
   };
 }
 
